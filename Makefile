@@ -20,6 +20,7 @@ include transcribe.cpp/BUILD.mk
 include stable-diffusion.cpp/BUILD.mk
 include agent.cpp/BUILD.mk
 include llamafile/BUILD.mk
+include voicefile/BUILD.mk
 include whisperfile/BUILD.mk
 include transcribefile/BUILD.mk
 include diffusionfile/BUILD.mk
@@ -31,6 +32,7 @@ endif
 # building a package also builds its sub-packages
 .PHONY: o/$(MODE)/
 o/$(MODE)/:	o/$(MODE)/llamafile	\
+		o/$(MODE)/voicefile	\
 		o/$(MODE)/llama.cpp \
 		o/$(MODE)/whisper.cpp \
 		o/$(MODE)/stable-diffusion.cpp \
@@ -48,6 +50,7 @@ install:	o/$(MODE)/llamafile/llamafile \
 		third_party/zipalign/zipalign.1
 	mkdir -p $(PREFIX)/bin
 	$(INSTALL) o/$(MODE)/llamafile/llamafile $(PREFIX)/bin/llamafile
+	$(INSTALL) o/$(MODE)/voicefile/voicefile $(PREFIX)/bin/voicefile
 	$(INSTALL) o/$(MODE)/whisperfile/whisperfile $(PREFIX)/bin/whisperfile
 	$(INSTALL) o/$(MODE)/diffusionfile/diffusionfile $(PREFIX)/bin/diffusionfile
 	$(INSTALL) o/$(MODE)/agentfile/agentfile $(PREFIX)/bin/agentfile

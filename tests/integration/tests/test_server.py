@@ -228,3 +228,114 @@ class TestServerUnixSocket:
         finally:
             proc.terminate()
             proc.wait()
+
+
+def _ws_read_text_frame(sock: socket.socket, buf: bytearray) -> str:
+    """Read a single unmasked/masked RFC 6455 text frame from sock."""
+    import struct
+
+    def read_exact(n: int) -> bytes:
+        while len(buf) < n:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("WebSocket closed")
+            buf.extend(chunk)
+        out = bytes(buf[:n])
+        del buf[:n]
+        return out
+
+    b1, b2 = read_exact(2)
+    assert (b1 & 0x0F) == 0x1, f"Expected text frame, got opcode {b1 & 0x0F}"
+    length = b2 & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", read_exact(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", read_exact(8))[0]
+    mask = read_exact(4) if (b2 & 0x80) else None
+    data = read_exact(length)
+    if mask:
+        data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    return data.decode("utf-8")
+
+
+def _ws_send_text_frame(sock: socket.socket, text: str) -> None:
+    """Send a masked RFC 6455 text frame."""
+    import struct
+
+    payload = text.encode("utf-8")
+    header = bytearray([0x81])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    mask = os.urandom(4)
+    header.extend(mask)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    sock.sendall(bytes(header) + masked)
+
+
+@pytest.mark.server
+class TestServerRealtime:
+    """WebSocket /v1/realtime endpoint tests."""
+
+    def test_server_realtime_websocket_handshake(self, llamafile, server_port, timeouts):
+        """Test that /v1/realtime accepts WebSocket connections and creates a session."""
+        import base64
+        import json
+
+        proc = llamafile.start_server(port=server_port)
+        try:
+            ready = LlamafileRunner.wait_for_server(
+                server_port, timeout=timeouts.server_ready, proc=proc
+            )
+            assert ready, "Server did not become ready"
+
+            with socket.create_connection(("127.0.0.1", server_port), timeout=timeouts.http_request) as s:
+                key = base64.b64encode(os.urandom(16)).decode()
+                req = (
+                    f"GET /v1/realtime HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{server_port}\r\n"
+                    f"Upgrade: websocket\r\n"
+                    f"Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Key: {key}\r\n"
+                    f"Sec-WebSocket-Version: 13\r\n\r\n"
+                )
+                s.sendall(req.encode())
+                raw = bytearray()
+                while b"\r\n\r\n" not in raw:
+                    chunk = s.recv(4096)
+                    assert chunk, "EOF during WebSocket handshake"
+                    raw.extend(chunk)
+                idx = raw.index(b"\r\n\r\n")
+                header = bytes(raw[:idx]).decode("latin-1")
+                del raw[: idx + 4]
+                assert "101 Switching Protocols" in header.splitlines()[0]
+
+                first_event = json.loads(_ws_read_text_frame(s, raw))
+                if first_event["type"] == "error":
+                    # Text-only test models without an audio mmproj return a structured error event.
+                    assert "error" in first_event and first_event["error"]["message"]
+                else:
+                    assert first_event["type"] == "session.created"
+                    assert "audio" in first_event["session"]
+
+                    _ws_send_text_frame(
+                        s,
+                        json.dumps(
+                            {
+                                "type": "session.update",
+                                "session": {"type": "realtime", "instructions": "Be concise."},
+                            }
+                        ),
+                    )
+                    updated = json.loads(_ws_read_text_frame(s, raw))
+                    assert updated["type"] == "session.updated"
+                    assert updated["session"]["instructions"] == "Be concise."
+        finally:
+            proc.terminate()
+            proc.wait()
